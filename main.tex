@@ -1,0 +1,369 @@
+% All diagrams and plots are drawn in this source.
+\documentclass[11pt,a4paper]{article}
+\usepackage[a4paper,margin=0.78in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{tgtermes}
+\usepackage{booktabs,tabularx,array,longtable}
+\usepackage[table]{xcolor}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc,fit}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.18}
+\usepackage{titlesec}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{microtype}
+\usepackage{setspace}
+\usepackage{fancyhdr}
+\definecolor{deepblue}{HTML}{24465C}
+\definecolor{teal}{HTML}{2D6572}
+\definecolor{lightrow}{HTML}{F0F4F6}
+\definecolor{modelblue}{HTML}{365F78}
+\definecolor{modelteal}{HTML}{5B8E7D}
+\definecolor{modelgold}{HTML}{C17C5A}
+\definecolor{modelpurple}{HTML}{8B6F9C}
+\definecolor{cardbg}{HTML}{F2F6F8}
+\hypersetup{colorlinks=true,linkcolor=teal!60!black,citecolor=teal!60!black,urlcolor=blue!55!black}
+\tikzset{
+  flowbox/.style={draw=deepblue,rounded corners=2pt,fill=cardbg,thick,align=center,inner sep=5pt,font=\small},
+  modelbox/.style={draw=teal,rounded corners=2pt,fill=teal!6,thick,align=center,text width=2.65cm,minimum height=1.05cm,inner sep=4pt,font=\footnotesize},
+  flowarrow/.style={-{Stealth[length=2.2mm]},thick,draw=deepblue!80}
+}
+\newcommand{\fillin}[1]{\textcolor{modelgold}{\textbf{[#1]}}}
+\titleformat{\section}{\Large\bfseries\color{deepblue}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\large\bfseries\color{teal}}{\thesubsection}{0.6em}{}
+\captionsetup{font=small,labelfont=bf,justification=centering}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\setstretch{1.08}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small AID 411 · Big Data}
+\fancyhead[R]{\small MovieLens 25M Recommender}
+\fancyfoot[C]{\small \thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\renewcommand{\footrulewidth}{0pt}
+\setlist[itemize]{leftmargin=1.4em,itemsep=2pt,topsep=2pt}
+\setcounter{secnumdepth}{3}
+\setcounter{tocdepth}{2}
+\begin{document}
+\begin{titlepage}
+\centering
+\vspace*{1.2in}
+{\color{deepblue}\bfseries\LARGE A LARGE-SCALE MOVIE RECOMMENDATION\\PIPELINE WITH APACHE SPARK\par}
+\vspace{0.28in}
+{\large\itshape A comparative study of popularity, item-based collaborative filtering, ALS, and TF–IDF\par}
+\vspace{0.55in}
+
+\vspace{0.45in}
+\vspace{0.08in}{\large Course: AID 411 — Big Data\par}
+\vspace{0.08in}{\large Team members: Ahmed Muhamad and Nihal Ahmed\par}
+\vspace{0.08in}{\large Semester: Fall 2026\par}
+\vspace{0.08in}{\large Project repository: \fillin{GitHub URL}\par}
+\end{titlepage}
+\tableofcontents
+\clearpage
+\section*{Abstract}
+\addcontentsline{toc}{section}{Abstract}
+This project implements and compares four movie recommendation approaches on MovieLens 25M using PySpark DataFrames in Kaggle’s local Spark environment. The processed data contain 25,000,095 rating interactions, 162,541 users, 62,423 movie records, and 1,093,360 tag applications. All methods share one seeded 80/20 interaction-level split. Ranking quality is measured for 1,500 sampled users with at least one held-out rating of 4.0 or higher, using Precision@10, Recall@10, and NDCG@10; RMSE and MAE are reported only for models that predict numeric ratings. The popularity baseline achieved the strongest observed ranking results (NDCG@10 = 0.0470), while Spark ALS produced the lowest reported rating errors (RMSE = 0.8158; MAE = 0.6372) but zero ranking scores in this run. Item-based collaborative filtering and a TF–IDF content model traded lower ranking scores for substantially greater catalog coverage. A Parquet benchmark records write and read-plus-count timings at four data sizes, although its single-run, local-mode measurements are sensitive to caching and execution conditions. The results show that model choice depends on whether the objective is ranking, rating prediction, or catalog reach; the ALS ranking outcome and evaluation design should be investigated before deployment.
+
+Keywords: recommender systems; Apache Spark; MovieLens 25M; ALS; item-based collaborative filtering; TF–IDF; ranking evaluation; Parquet
+
+\section{Introduction and problem statement}
+Movie catalogs are large enough that a viewer cannot inspect every available title. A recommender system narrows that catalog to a short, ordered list that is likely to match a person’s interests. This project treats that task as a comparison problem: can four recommendation strategies be implemented over a large interaction table in Spark, evaluated under a shared protocol, and presented in a form that a user can inspect? The project follows the AID 411 brief, which asks for a popularity baseline, a collaborative-filtering method, Spark ALS, a content-based method, a common train/test split, ranking measures, a dashboard, and a scalability analysis [3].
+
+The study uses MovieLens 25M, a public dataset of user ratings and tags. MovieLens is widely used in recommender-system research, but its ratings are historical user judgments rather than an unbiased sample of all viewers or viewing behavior [1, 2]. The goal here is therefore not to claim a universally best recommender. It is to describe the behavior of four concrete Spark implementations on the notebook’s data split and to identify what the measured results do—and do not—support.
+
+The project asks three practical questions: (1) which of the four approaches ranks held-out highly rated movies most effectively at ten recommendations; (2) how do the two rating predictors compare on rating error; and (3) how do recommendation coverage and observed Parquet timings change across the tested data sizes?
+
+\section{Dataset and computing environment}
+The notebook loads \texttt{ratings.csv}, \texttt{movies.csv}, and \texttt{tags.csv} from Kaggle’s MovieLens 25M dataset page [4] (input directory: \texttt{/kaggle/input/datasets/garymk/movielens-25m-dataset/ml-25m}). The official GroupLens README describes half-star ratings from 0.5 to 5.0, movie titles and pipe-separated genres, and user-generated tag applications [2].
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}*{3}{>{\raggedright\arraybackslash}X}@{}}
+\toprule
+\textbf{Data component} & \textbf{Recorded size / fields} & \textbf{Use in this project} \\
+\midrule
+Ratings & 25,000,095 cleaned interactions; user ID, movie ID, rating & Training, test, rating prediction, and user histories \\
+Users & 162,541 distinct users in cleaned ratings & ALS factors and sampled ranking evaluation \\
+Movie catalog & 62,423 distinct movie metadata rows; title and genres & Display labels and content representations \\
+Tags & 1,093,360 valid tag applications & Additional movie text for the content model \\
+Rating nulls & 0 in the three cleaned rating columns & Quality check recorded by the notebook \\
+\bottomrule
+\end{tabularx}
+\caption{Dataset profile and its use in the pipeline.}
+\end{table}
+The pipeline casts identifiers to integers and ratings to doubles, keeps rows with non-null IDs and ratings between 0.5 and 5.0, and groups by user/movie pair while averaging any repeated ratings. Movie metadata is deduplicated by movie ID. Tag text is lowercased, trimmed, and blank tags are excluded. The notebook persists cleaned ratings and movie metadata as Parquet under /kaggle/working/movielens\_outputs. The rating table retains no timestamp column, so temporal ordering is not used in either the split or the evaluation.
+
+The recorded environment reports PySpark 3.5.1 and Spark 3.5.1, running in local[*] mode with a 10 GB configured driver memory limit, 96 shuffle partitions, and adaptive query execution enabled. The notebook also sets a checkpoint directory in /kaggle/working. These details describe the saved run, not a portable performance guarantee.
+
+\section{System architecture and pipeline}
+Figure 1 summarizes the pipeline represented in the final notebook. Spark DataFrames carry the raw-to-clean workflow, the four model builders receive the same training split, and evaluation outputs feed CSV exports and a Streamlit application. The notebook uses Parquet for cleaned tables and Spark’s CSV writer for comparison, recommendation, and catalog outputs.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=8mm]
+  \node[flowbox,text width=6.2cm] (raw) at (0,0) {\textbf{Kaggle inputs}\par ratings.csv \quad movies.csv \quad tags.csv};
+  \node[flowbox,text width=6.2cm] (clean) at (0,-1.45) {\textbf{Spark DataFrame preparation}\par Type conversion · filtering · deduplication · null checks};
+  \node[flowbox,text width=6.2cm] (split) at (0,-2.9) {\textbf{Shared evaluation protocol}\par Seed 42 · 80/20 split · 1,500-user ranking cohort};
+  \draw[flowarrow] (raw.south) -- (clean.north);
+  \draw[flowarrow] (clean.south) -- (split.north);
+
+  % A single container shows that all four models receive the same split.
+  \draw[draw=deepblue!55,rounded corners=3pt,line width=0.7pt] (-3.8,-4.0) rectangle (3.8,-7.25);
+  \draw[flowarrow] (split.south) -- (0,-4.0);
+  \node[modelbox,text width=3.1cm] (pop) at (-2.0,-4.85) {\textbf{Popularity}\par Shrunk item mean};
+  \node[modelbox,text width=3.1cm] (icf) at (2.0,-4.85) {\textbf{Item-CF}\par Positive co-rating neighbors};
+  \node[modelbox,text width=3.1cm] (als) at (-2.0,-6.35) {\textbf{Spark ALS}\par Rank-32 factor model};
+  \node[modelbox,text width=3.1cm] (tfidf) at (2.0,-6.35) {\textbf{Content TF--IDF}\par Title · genres · tags};
+
+  \node[flowbox,text width=6.2cm] (eval) at (0,-8.2) {\textbf{Evaluation}\par P@10 · R@10 · NDCG@10 · RMSE/MAE where applicable};
+  \node[flowbox,text width=6.2cm] (out) at (0,-9.65) {\textbf{Saved outputs and dashboard}\par Parquet · CSV exports · Streamlit results browser};
+  \draw[flowarrow] (0,-7.25) -- (eval.north);
+  \draw[flowarrow] (eval.south) -- (out.north);
+\end{tikzpicture}
+\caption{Spark recommendation pipeline and outputs.}
+\end{figure}
+The Streamlit app reads the comparison and recommendation CSV exports, displays model metrics, and lets a user browse recommendations by model and evaluation user. Launch the app beside its exported files and add a screenshot from that live dashboard before submission.
+
+\section{Data preparation and exploratory analysis}
+The cleaned ratings contain 25,000,095 rows and no nulls in user\_id, item\_id, or rating. Figure 2 summarizes exact dataset counts and descriptive patterns visible in the notebook plots: ratings peak at 4.0, user activity is right-skewed, and Drama and Comedy are the largest genre groups. These are descriptive, not causal or demographic findings.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[card/.style={draw=deepblue!45,rounded corners=3pt,fill=cardbg,thick,text width=5.25cm,minimum height=1.18cm,align=center,inner sep=5pt}]
+  \node[card] at (-3.0,0) {\textcolor{modelblue}{\Large\bfseries 25,000,095}\par \textbf{Cleaned rating interactions}};
+  \node[card] at (3.0,0) {\textcolor{modelteal}{\Large\bfseries 162,541}\par \textbf{Distinct users}};
+  \node[card] at (-3.0,-1.55) {\textcolor{modelgold}{\Large\bfseries 62,423}\par \textbf{Movie metadata records}};
+  \node[card] at (3.0,-1.55) {\textcolor{modelpurple}{\Large\bfseries 1,093,360}\par \textbf{Tag applications}};
+  \node[card,minimum height=1.42cm] at (-3.0,-3.35) {\textbf{Rating scale}\par 0.5–5.0 stars in half-star increments\par \textbf{No nulls} in cleaned rating columns};
+  \node[card,minimum height=1.42cm] at (3.0,-3.35) {\textbf{Patterns in notebook plots}\par Ratings peak at 4.0; user activity is right-skewed\par Drama and comedy are the largest genre groups};
+\end{tikzpicture}
+\caption{Dataset profile. Counts are exact notebook outputs; the final panel summarizes descriptive patterns without estimating unreported values.}
+\end{figure}
+The code creates one seeded random split using 80\% for training and 20\% for testing. The recorded sizes are 19,998,995 training interactions and 5,001,100 test interactions. For top-K ranking evaluation, it defines a relevant test interaction as a rating of at least 4.0, samples 1,500 users from those with at least one relevant test item, and uses K = 10. Training items already seen by a sampled user are removed from recommendation candidates. This protocol is shared across the four approaches, but the ranking results apply to this sampled cohort, not every MovieLens user.
+
+\section{Recommendation methods}
+The four methods use different evidence to score candidate movies. The popularity baseline is global; item-CF uses neighbors inferred from shared positive histories; ALS learns latent user and item factors from numeric ratings; and TF–IDF compares text assembled from movie metadata and tags. Item-to-item neighborhood recommenders follow the general strategy of computing item relations first and then using a user’s history to generate candidates [6]. The content representation uses term weighting and inverse document frequency, a standard way to emphasize terms that distinguish documents [7].
+
+\subsection{Popularity baseline}
+For each movie, the notebook computes a training-set rating count and mean. It shrinks the item mean toward the training global mean using a fixed prior strength of 50: score = n/(n+50) × item mean + 50/(n+50) × global mean. The top 1,000 globally scored movies are crossed with evaluation users; seen titles are removed and the remaining candidates are ordered by score, with item ID as a tie-breaker. This method does not personalize preference beyond excluding already-rated items.
+
+\subsection{Item-based collaborative filtering}
+The item-CF model uses training ratings at or above 4.0 as positive interactions. To limit pair generation, it retains at most 15 positive titles per user, selected in deterministic hash order. For each movie pair, co\_count is the number of shared users in this capped set and each item frequency is its number of positive users. Similarity is co\_count divided by the square root of the product of the two item frequencies. The implementation retains up to 30 neighbors per source title. For each evaluation user it uses at most 20 positive training titles as seeds, combines neighbor scores with rating-weighted similarity, excludes seen movies, and returns ten ranked candidates. The notebook records 384,113 directed item-neighbor rows.
+
+\subsection{Spark ALS matrix factorization}
+The ALS model is fit to explicit numeric ratings using Spark MLlib. The saved configuration is rank 32, eight iterations, regularization parameter 0.10, nonnegative factors, seed 42, and coldStartStrategy="drop". Spark’s ALS estimates a low-rank representation of the user–item rating matrix; its documented API distinguishes this explicit-rating setting from the implicit-feedback variant [5]. The notebook obtains up to 250 ALS candidates per evaluation user, removes items observed in training, then keeps the ten highest-scored remaining items. For rating-error evaluation, ALS predictions without a valid model estimate are dropped, following the configured cold-start handling.
+
+\subsection{Content-based TF–IDF}
+For each movie, the content model joins its title, genres, and up to 20 most-used tags. A fixed list of generic collection tags (for example, “to watch” and “owned”) is excluded. Text is tokenized, lowercased, stripped of stop words, and vectorized with a vocabulary limit of 4,096 terms, minimum document frequency 3, and maximum document frequency 5\%. Spark IDF weights then produce sparse TF–IDF vectors. The notebook computes cosine similarity from shared nonzero terms, keeps up to 30 positive neighbors per movie, and generates recommendations from up to 20 positive training-history titles per evaluation user. It records 1,869,872 directed content-neighbor rows.
+
+\section{Evaluation protocol and measures}
+All four ranking methods use the same random split, sampled users, relevance threshold, and cutoff. For a user, Precision@10 counts relevant items in the first ten positions and divides the summed hits by ten; Recall@10 divides hits by that user’s number of relevant test items. NDCG@10 discounts hits at lower ranks by log2(rank + 1) and normalizes by the ideal ordering for that user. The use of a rank-discounted gain measure reflects the value of placing relevant items earlier in a ranked list [8]. The implementation averages user recall and NDCG over users with relevant test items; its precision aggregation divides total hits by the number of evaluated users multiplied by ten.
+
+RMSE and MAE summarize numeric rating prediction error, where lower values are better. They are reported only for Popularity and ALS because the item-CF and TF–IDF recommenders produce ranking scores rather than calibrated rating estimates. Importantly, ALS rating errors are computed only over test rows for which ALS returns a prediction (cold-start rows are dropped), whereas Popularity fills missing item scores with the global training mean. The RMSE/MAE values therefore do not necessarily use identical test-row populations and should be interpreted as model-specific observed errors rather than a perfectly matched head-to-head comparison.
+
+Coverage@10 is implemented as the number of distinct recommended movie IDs divided by the full metadata catalog size (62,423). It measures how much of that catalog appears in the generated recommendations, not whether those recommendations are relevant.
+
+\section{Results and comparison}
+Table 2 presents the notebook’s saved model-comparison output. Values are copied from the rounded comparison table; NULL rating errors indicate that the method did not predict numeric ratings. In this run, Popularity leads on all three ranking measures. ALS has the lowest reported numeric rating errors but records zero for each ranking metric. Content-TFIDF yields the highest catalog coverage, with Item-CF close behind.
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}X *{6}{>{\centering\arraybackslash}X}@{}}
+\toprule
+\textbf{Model} & \textbf{Precision@10} & \textbf{Recall@10} & \textbf{NDCG@10} & \textbf{RMSE} & \textbf{MAE} & \textbf{Coverage@10} \\
+\midrule
+Popularity & 0.0463 & 0.0411 & 0.0470 & 0.9609 & 0.7425 & 0.0005 \\
+Item-CF & 0.0274 & 0.0278 & 0.0341 & — & — & 0.0452 \\
+Content-TFIDF & 0.0264 & 0.0230 & 0.0300 & — & — & 0.0536 \\
+ALS & 0.0000 & 0.0000 & 0.0000 & 0.8158 & 0.6372 & 0.0051 \\
+\bottomrule
+\end{tabularx}
+\caption{Saved notebook comparison. Ranking measures are evaluated at K = 10; RMSE and MAE are available only for numeric rating predictors.}
+\end{table}
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\linewidth,height=0.28\textheight,keepaspectratio]{image1.png}
+\caption{Model-comparison output printed by Spark in the notebook. The formatted comparison table above remains the primary results table.}
+\end{figure}
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  group style={group size=2 by 2,horizontal sep=1.25cm,vertical sep=1.2cm},
+  xbar,bar width=7pt,width=0.41\linewidth,height=3.8cm,
+  symbolic y coords={Popularity,Item-CF,Content-TFIDF,ALS},ytick=data,
+  yticklabel style={font=\scriptsize},xticklabel style={font=\scriptsize},
+  title style={font=\small\bfseries},axis line style={deepblue!50},
+  tick style={deepblue!50},enlarge y limits=0.16,xmin=0,
+  xmajorgrids=true,grid style={gray!18}
+]
+\nextgroupplot[title={Precision@10},xlabel={Score},xmax=0.052,xtick={0,0.02,0.04}]
+\addplot[fill=modelblue,draw=none] coordinates {(0.0463,Popularity) (0.0274,Item-CF) (0.0264,Content-TFIDF) (0,ALS)};
+\nextgroupplot[title={Recall@10},xlabel={Score},xmax=0.046,xtick={0,0.02,0.04}]
+\addplot[fill=modelteal,draw=none] coordinates {(0.0411,Popularity) (0.0278,Item-CF) (0.0230,Content-TFIDF) (0,ALS)};
+\nextgroupplot[title={NDCG@10},xlabel={Score},xmax=0.052,xtick={0,0.02,0.04}]
+\addplot[fill=modelgold,draw=none] coordinates {(0.0470,Popularity) (0.0341,Item-CF) (0.0300,Content-TFIDF) (0,ALS)};
+\nextgroupplot[title={Coverage@10},xlabel={Catalog fraction},xmax=0.06,xtick={0,0.02,0.04,0.06}]
+\addplot[fill=modelpurple,draw=none] coordinates {(0.0005,Popularity) (0.0452,Item-CF) (0.0536,Content-TFIDF) (0.0051,ALS)};
+\end{groupplot}
+\end{tikzpicture}
+\caption{Ranking quality and catalog coverage, plotted from the saved comparison table.}
+\end{figure}
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  group style={group size=2 by 1,horizontal sep=1.35cm},
+  xbar,bar width=13pt,width=0.42\linewidth,height=4.3cm,
+  symbolic y coords={Popularity,ALS},ytick=data,
+  yticklabel style={font=\small},xticklabel style={font=\scriptsize},
+  title style={font=\small\bfseries},axis line style={deepblue!50},
+  tick style={deepblue!50},enlarge y limits=0.30,xmin=0,
+  xmajorgrids=true,grid style={gray!18}
+]
+\nextgroupplot[title={RMSE},xlabel={Error (lower is better)},xmax=1.08,xtick={0,0.25,0.5,0.75,1.0}]
+\addplot[fill=modelblue,draw=none] coordinates {(0.9609,Popularity) (0.8158,ALS)};
+\nextgroupplot[title={MAE},xlabel={Error (lower is better)},xmax=0.84,xtick={0,0.2,0.4,0.6,0.8}]
+\addplot[fill=modelteal,draw=none] coordinates {(0.7425,Popularity) (0.6372,ALS)};
+\end{groupplot}
+\end{tikzpicture}
+\caption{Rating-prediction errors for the two numeric predictors. ALS excludes test rows dropped by its cold-start strategy.}
+\end{figure}
+The popularity baseline’s advantage is consistent with its role as a strong, low-complexity reference point: it places frequently rated, high-scoring movies in many users’ lists, and those titles overlap with held-out high ratings. It should not be read as evidence that global popularity is inherently more personalized. The item-CF and content models achieve materially higher coverage—4.52\% and 5.36\%, respectively, compared with 0.05\% for Popularity—but their ranking scores are lower. In other words, the broader catalogs do not translate into better top-ten relevance on this test cohort.
+
+The ALS outcome deserves particular caution. Its RMSE and MAE are the best among the two models that predict numeric ratings, but all three of its reported top-ten ranking metrics are exactly zero. That combination is possible because rating estimation on observed test pairs and generation of unseen-item top-ten lists are different tasks; however, zero ranking scores should be treated as a diagnostic result, not as evidence that ALS recommendations are useful. The notebook’s output includes example ALS lists, but it does not provide the candidate-level overlap checks or per-user hit diagnostics needed to explain the zero. Before deployment, the ALS recommendation path and ranking evaluation should be independently audited and rerun, including explicit verification that candidate IDs align with test item IDs and that relevant held-out items are reachable after filtering.
+
+Coverage adds a second trade-off. The popularity baseline’s narrow coverage follows from using a common global list. Content-TFIDF surfaces the largest variety of titles, while item-CF also broadens the catalog substantially. Coverage is not a quality score on its own: it can rise even when precision, recall, or NDCG fall. A system intended for broad discovery might accept some loss in ranking quality, but this experiment does not test user satisfaction or diversity directly.
+
+\section{Processing performance and scalability}
+The notebook benchmarks the same local Spark-to-Parquet write and Parquet read-plus-count path at four sizes. It records row counts, compressed output sizes, and single-run timings. The values below are reproduced from the saved output; file sizes are shown to one decimal MB for readability.
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}*{6}{>{\centering\arraybackslash}X}@{}}
+\toprule
+\textbf{Rows} & \textbf{Parquet size (MB)} & \textbf{Write (s)} & \textbf{Read + count (s)} & \textbf{Write rows/s (approx.)} & \textbf{Read rows/s (approx.)} \\
+\midrule
+500,000 & 2.4 & 4.25 & 0.14 & 117,548 & 3,663,623 \\
+2,500,000 & 10.9 & 5.48 & 0.14 & 456,293 & 17,847,545 \\
+10,000,000 & 43.1 & 10.30 & 0.13 & 971,086 & 76,441,921 \\
+25,000,095 & 128.8 & 6.92 & 0.24 & 3,614,744 & 105,864,832 \\
+\bottomrule
+\end{tabularx}
+\caption{Single-run Parquet benchmark from the notebook. Throughput is calculated from the recorded row count divided by elapsed time.}
+\end{table}
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[
+  group style={group size=2 by 1,horizontal sep=1.35cm},
+  xbar,bar width=9pt,width=0.42\linewidth,height=4.8cm,
+  symbolic y coords={500k,2500k,10000k,25000k},ytick=data,
+  yticklabels={0.5M,2.5M,10M,25.0M},
+  yticklabel style={font=\scriptsize},xticklabel style={font=\scriptsize},
+  title style={font=\small\bfseries},axis line style={deepblue!50},
+  tick style={deepblue!50},enlarge y limits=0.14,xmin=0,
+  xmajorgrids=true,grid style={gray!18}
+]
+\nextgroupplot[title={Parquet write},xlabel={Seconds},xmax=11.5,xtick={0,2,4,6,8,10}]
+\addplot[fill=modelblue,draw=none] coordinates {(4.25,500k) (5.48,2500k) (10.30,10000k) (6.92,25000k)};
+\nextgroupplot[title={Parquet read + count},xlabel={Seconds},xmax=0.28,xtick={0,0.05,0.10,0.15,0.20,0.25}]
+\addplot[fill=modelteal,draw=none] coordinates {(0.14,500k) (0.14,2500k) (0.13,10000k) (0.24,25000k)};
+\end{groupplot}
+\end{tikzpicture}
+\caption{Single-run local Parquet I/O times recorded in the notebook; measurements are sensitive to runtime and caching.}
+\end{figure}
+The full 25.0-million-row output occupies 128.8 MB in Parquet in the recorded run. The write time is not monotonic: the 10-million-row sample took 10.30 seconds, longer than the full-data write at 6.92 seconds. Read-plus-count timings are between 0.13 and 0.24 seconds. These measurements should therefore be read as a smoke test demonstrating that the pipeline wrote and re-read the requested row counts in one environment—not as a controlled scaling curve. The saved notebook reports no hardware specification, repeated trials, confidence intervals, or cache-clearing procedure. In-memory caching, Spark scheduling, Parquet metadata, local disk state, and runtime noise may influence the results. Follow-up benchmarking should run multiple randomized trials, report median and spread, capture machine and storage details, and compare cold and warm reads.
+
+\section{Dashboard and saved artifacts}
+The notebook generates app.py for a Streamlit dashboard. The app presents model comparisons and lets users browse recommendations by model and evaluation user. It reads the comparison and recommendation CSV exports; the notebook also writes cleaned Parquet, catalog and scalability exports, and benchmark files.
+
+The app expects the exported CSV folders in a movielens_outputs directory beside app.py.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\linewidth,height=0.52\textheight,keepaspectratio]{image2.png}
+\caption{Example ALS recommendation rows printed by the notebook. This is notebook output, not a screenshot of the Streamlit dashboard.}
+\end{figure}
+\clearpage
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.98\linewidth,height=0.52\textheight,keepaspectratio]{dashboard_screenshot.png}
+\caption{Screenshot of the Streamlit dashboard.}
+\end{figure}
+
+\section{Challenges, limitations, and future work}
+Several design choices keep this pipeline feasible in a single Kaggle local-mode session, but they also bound what can be concluded.
+
+\begin{itemize}
+\item Interaction-level random split: timestamps are discarded, so the test set does not represent a chronological future. A time-based evaluation would better approximate a system that recommends after a user’s earlier activity.
+\item Sampled ranking cohort: ranking metrics are calculated on 1,500 randomly selected users who have at least one relevant held-out item. Results may change with another cohort or seed, and they do not characterize users without relevant test ratings.
+\item ALS ranking diagnostic: the zero ranking scores sit alongside nonzero example ALS recommendation scores and lower RMSE/MAE on the scored test rows; the saved outputs do not establish the source of this discrepancy. Candidate generation, seen-item filtering, identifier joins, and metric aggregation should be tested with per-user examples and hit counts before interpreting the model as a ranking failure.
+\item Unequal rating-error populations: ALS drops cold-start test predictions, while Popularity fills missing item scores with the global mean. Report prediction counts alongside RMSE/MAE in a follow-up comparison, or evaluate both on their common scorable subset.
+\item Approximate neighborhoods: item-CF uses at most 15 hashed positive items per user, and both neighborhood methods use at most 20 history seeds and 30 neighbors per item. These caps reduce pair-generation cost but change the evidence available to the models.
+\item One configuration per method: the notebook uses fixed hyperparameters and does not report a validation-based search. No confidence intervals, repeated random splits, ablation tests, or statistical significance tests are included.
+\item Coverage denominator: coverage uses all 62,423 movie metadata records, including titles that may not be recommendable by every method. A follow-up should report both catalog-wide coverage and coverage over each model’s trainable item universe.
+\item Performance scope: the benchmark is local-mode and single-run. It does not establish multi-node Spark scaling, concurrent serving performance, or end-to-end model training latency.
+\item Dashboard evidence: app.py is generated and its data exports are created, but the supplied notebook contains no screenshot and does not demonstrate a live Streamlit launch.
+\end{itemize}
+The most useful next steps are to audit ALS ranking candidates and per-user metrics; repeat the ranking evaluation across several seeds or a temporal split; add the number of test predictions used for each rating-error score; report coverage on an explicitly defined recommendable catalog; tune model parameters using a separate validation set; and benchmark with repeated, controlled trials. The dashboard should be launched from the exported artifacts and captured only after its data loading and interaction have been verified.
+
+\section{Team contributions}
+Complete the contribution details before submission.
+
+\begin{table}[htbp]
+\centering
+\small
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabularx}{\linewidth}{@{}p{3.6cm}XX@{}}
+\toprule
+\textbf{Team member} & \textbf{Contribution(s)} & \textbf{Evidence / work product} \\
+\midrule
+Ahmed Muhamad & \fillin{To be completed} & \fillin{To be completed} \\
+Nihal Ahmed & \fillin{To be completed} & \fillin{To be completed} \\
+\bottomrule
+\end{tabularx}
+\caption{Team contributions.}
+\end{table}
+
+\section{Conclusion}
+This project demonstrates an end-to-end Spark DataFrame workflow over MovieLens 25M: it validates and stores a large ratings table, builds four distinct recommendation strategies, compares their outputs under a shared split, and exports artifacts for a Streamlit dashboard. On the saved evaluation run, the popularity baseline provides the strongest top-ten ranking results; the content model provides the broadest catalog reach; and ALS produces the best reported rating errors among the numeric predictors but no measured ranking hits. The differences show why rating prediction, ranking quality, and catalog coverage should be examined separately rather than collapsed into a single “accuracy” claim.
+
+The results describe this implementation and this evaluation run; they do not establish a production-ready winner. The ALS ranking result and variable Parquet timings should be checked before drawing broader conclusions.
+
+\section*{References}
+\addcontentsline{toc}{section}{References}
+[1] Harper, F. M., \& Konstan, J. A. (2015). The MovieLens Datasets: History and Context. ACM Transactions on Interactive Intelligent Systems, 5(4), Article 19, 19:1–19:19. \url{https://doi.org/10.1145/2827872}
+
+[2] GroupLens Research. MovieLens 25M Dataset README. Dataset generated November 21, 2019. \url{https://files.grouplens.org/datasets/movielens/ml-25m-README.html} (accessed December 21, 2026).
+
+[3] AID 411 teaching team. (Fall 2026). Big Data Course Project: Recommendation System with Apache Spark [course project brief].
+
+[4] Kaggle. (n.d.). MovieLens 25M dataset (garymk) [Dataset]. Kaggle. \url{https://www.kaggle.com/datasets/garymk/movielens-25m-dataset} (accessed December 21, 2026).
+
+[5] Apache Spark. MLlib: Collaborative Filtering, Spark 3.5.1 documentation. \url{https://archive.apache.org/dist/spark/docs/3.5.1/ml-collaborative-filtering.html} (accessed December 21, 2026).
+
+[6] Sarwar, B., Karypis, G., Konstan, J., \& Riedl, J. (2001). Item-based collaborative filtering recommendation algorithms. Proceedings of the 10th International Conference on World Wide Web, 285–295. \url{https://doi.org/10.1145/371920.372071}
+
+[7] Salton, G., \& Buckley, C. (1988). Term-weighting approaches in automatic text retrieval. Information Processing \& Management, 24(5), 513–523. \url{https://doi.org/10.1016/0306-4573(88)90021-0}
+
+[8] Järvelin, K., \& Kekäläinen, J. (2002). Cumulated gain-based evaluation of IR techniques. ACM Transactions on Information Systems, 20(4), 422–446. \url{https://doi.org/10.1145/582415.582418}
+
+\end{document}
